@@ -322,7 +322,9 @@ const EXP_CATS = ['Housing','Groceries','Dining out','Transport','Utilities','Ph
 const INC_CATS = ['Salary','Freelance','Business','Interest','Dividends','Rental','Refund','Gift','Loan received','Other'];
 const CAT_C = {Housing:1, Groceries:2, 'Dining out':10, Transport:6, Utilities:7, 'Phone & internet':4, Shopping:9, Health:8, Insurance:5, Entertainment:4, Subscriptions:6, Travel:1, Education:3, Gifts:10, Charity:6, Fees:5, 'Loan payment':5, Salary:3, Freelance:8, Business:3, Interest:8, Dividends:3, Rental:7, Refund:1, Gift:10, 'Loan received':3, Transfer:5, Adjustment:5, Investing:4, Other:5};
 function catColor(c){ if (CAT_C[c]) return CAT_C[c]; let h = 0; for (const ch of String(c)) h = (h*31 + ch.charCodeAt(0)) >>> 0; return h % 10 + 1; }
-const ACCT_TYPES = {chequing:'Chequing', savings:'Savings', credit:'Credit card', cash:'Cash', other:'Other'};
+const ACCT_TYPES = {chequing:'Chequing', savings:'Savings', credit:'Credit card', loc:'Line of credit', cash:'Cash', other:'Other'};
+const isDebtType = t => t === 'credit' || t === 'loc';
+const isDebt = a => !!a && isDebtType(a.atype);
 const INV_T = {
   stock:   {label:'Stocks',            m:'units', unit:'shares', c:6, sym:true,  ph:'e.g. Apple'},
   etf:     {label:'ETFs',              m:'units', unit:'units',  c:1, sym:true,  ph:'e.g. S&P 500 index ETF'},
@@ -366,7 +368,7 @@ const view = {
 let charts = [];
 const S = () => Object.assign({}, DEFAULT_SETTINGS, docs.get('settings') || {});
 const all = k => [...docs.entries()].filter(([, d]) => d && d.kind === k).map(([id, d]) => ({...d, id}));
-const ACCTS = () => all('acct').sort((a, b) => (a.atype === 'credit') - (b.atype === 'credit') || (a.created||0) - (b.created||0));
+const ACCTS = () => all('acct').sort((a, b) => (isDebt(a)) - (isDebt(b)) || (a.created||0) - (b.created||0));
 const TX = () => all('tx').sort((a, b) => b.date.localeCompare(a.date) || (b.created||0) - (a.created||0));
 const LOANS = () => all('loan');
 const GOALS = () => all('goal').sort((a, b) => (a.date||'9').localeCompare(b.date||'9'));
@@ -430,8 +432,8 @@ function holding(h){
 const INV = () => all('inv').map(h => ({...h, H:holding(h)})).sort((a, b) => b.H.value - a.H.value);
 function totals(){
   const accts = ACCTS().map(a => ({...a, bal:balance(a)}));
-  const cash = sum(accts.filter(a => a.atype !== 'credit'), a => a.bal);
-  const cards = sum(accts.filter(a => a.atype === 'credit'), a => a.bal);
+  const cash = sum(accts.filter(a => !isDebt(a)), a => a.bal);
+  const cards = sum(accts.filter(a => isDebt(a)), a => a.bal);
   const invs = INV(); const inv = sum(invs, i => i.H.value), invCost = sum(invs, i => i.H.cost);
   const ls = LOANS().map(l => ({...l, st:loanStats(l)}));
   const lent = sum(ls.filter(l => l.dir === 'lent'), l => l.st.bal);
@@ -472,7 +474,7 @@ function dueText(days){ return days < 0 ? `${-days} day${days === -1 ? '' : 's'}
 function duePill(st){ if (st.state === 'paid') return '<span class="pill good">Paid</span>'; if (st.state === 'minpaid') return '<span class="pill warn">Minimum paid</span>'; return `<span class="pill ${st.days < 0 ? 'bad' : st.days <= 3 ? 'warn' : st.days <= 7 ? 'acc' : ''}">${dueText(st.days)}</span>`; }
 function reminders(){
   const out = [];
-  for (const a of ACCTS()) if (a.atype === 'credit'){
+  for (const a of ACCTS()) if (isDebt(a)){
     const {last, expect} = cardBill(a);
     if (last && last.state !== 'paid' && last.state !== 'minpaid' && last.days <= 14) out.push({k:'bill', a, st:last, days:last.days});
     if (expect) out.push({k:'stmt', a, date:expect, days:daysBetween(today(), expect)});
@@ -775,7 +777,7 @@ const pgStats = {
     const chg = prev ? (tot - prev)/prev : null;
     const days = Math.max(1, daysBetween(R.s, R.e < today() ? R.e : today()) + 1);
     const top = Object.entries(list.reduce((o, t) => { const k = t.desc || t.category || 'Other'; o[k] = (o[k]||0) + num(t.amount); return o; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 5);
-    return `<div class="page-h"><h1>Statistics</h1>
+    return `${miscStrip()}<div class="page-h"><h1>Statistics</h1>
       <div class="btns"><label class="sr" for="stAcct">Account</label><select id="stAcct" class="pill-select"><option value="all">All accounts</option>${ACCTS().map(a => `<option value="${a.id}" ${st.acct === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div></div>
       <div class="grid2">
       <section class="card">
@@ -809,7 +811,7 @@ const pgActivity = {
     const f = view.act; const months = new Set([curMonth(), ...all('tx').map(t => t.date.slice(0, 7))]);
     const cats = [...new Set(all('tx').map(t => t.category).filter(Boolean))].sort();
     return `<div class="page-h"><h1>Activity</h1><div class="btns"><button class="btn" data-act="add-tx" data-type="transfer">Transfer</button><button class="btn" data-act="add-tx" data-type="income">Add income</button><button class="btn primary" data-act="add-tx" data-type="expense">Add expense</button></div></div>
-      ${dueStrip()}
+      ${dueStrip()}${miscStrip()}
       <section class="card">
       <div class="toolbar">
         <label class="sr" for="fMonth">Month</label><select id="fMonth">${[...months].sort().reverse().map(m => `<option value="${m}" ${f.month === m ? 'selected' : ''}>${monthLabel(m, true)}</option>`).join('')}<option value="all" ${f.month === 'all' ? 'selected' : ''}>All time</option></select>
@@ -841,17 +843,17 @@ function dueStrip(){
 /* ================= ACCOUNTS ================= */
 const pgAccounts = {
   html(){
-    const T = totals(); const groups = [['Bank & cash', T.accts.filter(a => a.atype !== 'credit')], ['Credit cards', T.accts.filter(a => a.atype === 'credit')]];
+    const T = totals(); const groups = [['Bank & cash', T.accts.filter(a => !isDebt(a))], ['Cards & credit lines', T.accts.filter(a => isDebt(a))]];
     const lastAct = id => { const t = TX().find(t => t.acct === id || t.to === id); return t ? dateLabel(t.date) : 'no activity yet'; };
     return `<div class="page-h"><div><h1>Accounts</h1><div class="xl" style="margin-top:10px">${money(T.cash + T.cards)}</div><div class="sm muted" style="margin-top:8px;font-weight:600">${fmt(T.cash)} in bank & cash${T.cards ? ` · ${fmt(-T.cards)} owed on cards` : ''}</div></div>
       <div class="btns"><button class="btn" data-act="add-tx" data-type="transfer">Transfer</button><button class="btn primary" data-act="add-acct">Add account</button></div></div>
       <div class="callout" style="margin-bottom:14px;background:var(--surface)"><b>Keeping balances right across banks:</b> once a week, open each bank app and tap <b>Match</b> here. <b>Credit cards:</b> when a statement comes out, tap <b>Add statement</b> and you’ll get a reminder on Home before it’s due.</div>
-      <div class="grid2">${groups.map(([g, list]) => `<section class="card"><div class="sec-h"><h2>${g}</h2><span class="sm muted" style="font-weight:700">${fmt(sum(list, a => a.atype === 'credit' ? -a.bal : a.bal))}${g === 'Credit cards' ? ' owed' : ''}</span></div>
-        <div class="list">${list.length ? list.map(a => { const pr = periodRange('month', 0); const inc = sum(spendIn(pr.s, pr.e, 'income', a.id), t => num(t.amount)), exp = sum(spendIn(pr.s, pr.e, 'expense', a.id), t => num(t.amount)); return `<div class="row" style="align-items:start"><div class="cat" style="--c:var(--c${a.atype === 'credit' ? 9 : a.atype === 'savings' ? 3 : a.atype === 'cash' ? 7 : 1})">${svg(a.atype === 'credit' ? 'card' : 'bank')}</div>
+      <div class="grid2">${groups.map(([g, list]) => `<section class="card"><div class="sec-h"><h2>${g}</h2><span class="sm muted" style="font-weight:700">${fmt(sum(list, a => isDebt(a) ? -a.bal : a.bal))}${g === 'Cards & credit lines' ? ' owed' : ''}</span></div>
+        <div class="list">${list.length ? list.map(a => { const pr = periodRange('month', 0); const inc = sum(spendIn(pr.s, pr.e, 'income', a.id), t => num(t.amount)), exp = sum(spendIn(pr.s, pr.e, 'expense', a.id), t => num(t.amount)); return `<div class="row" style="align-items:start"><div class="cat" style="--c:var(--c${isDebt(a) ? 9 : a.atype === 'savings' ? 3 : a.atype === 'cash' ? 7 : 1})">${svg(a.atype === 'loc' ? 'loan' : isDebt(a) ? 'card' : 'bank')}</div>
           <div style="min-width:0"><div class="t1">${esc(a.name)}</div><div class="t2">${esc(a.inst || ACCT_TYPES[a.atype])} · last activity ${lastAct(a.id)}</div><div class="t2">This month +${fmt(inc, 0)} / −${fmt(exp, 0)}</div>
-          ${a.atype === 'credit' ? cardBlock(a) : ''}
-          <div class="btns" style="margin-top:8px">${a.atype === 'credit' ? (() => { const {last} = cardBill(a); return `${last && last.left > 0 ? `<button class="btn sm primary" data-act="bill-pay" data-id="${a.id}">Pay bill</button>` : ''}<button class="btn sm" data-act="stmt-add" data-id="${a.id}">Add statement</button>${last ? `<button class="btn sm" data-act="bill-cal" data-id="${a.id}" aria-label="Add due date to calendar">${svg('cal')} Calendar</button><button class="btn sm" data-act="stmt-list" data-id="${a.id}">Statements</button>` : ''}`; })() : ''}<button class="btn sm accent" data-act="match" data-id="${a.id}">Match</button><button class="btn sm" data-act="view-acct" data-id="${a.id}">Transactions</button><button class="btn ghost sm" data-act="edit-acct" data-id="${a.id}">Edit</button><button class="btn ghost sm" data-act="del-acct" data-id="${a.id}">Delete</button></div></div>
-          <div class="amt">${a.atype === 'credit' ? `${money(-a.bal, {cls:a.bal < 0 ? 'neg' : ''})}<div class="sm muted" style="font-weight:600">owed</div>` : money(a.bal, {cls:a.bal < 0 ? 'neg' : ''})}</div></div>`; }).join('') : `<div class="empty">None yet.</div>`}</div></section>`).join('')}</div>`;
+          ${isDebt(a) ? cardBlock(a) : ''}
+          <div class="btns" style="margin-top:8px">${isDebt(a) ? (() => { const {last} = cardBill(a); return `${last && last.left > 0 ? `<button class="btn sm primary" data-act="bill-pay" data-id="${a.id}">Pay bill</button>` : ''}<button class="btn sm" data-act="stmt-add" data-id="${a.id}">Add statement</button>${last ? `<button class="btn sm" data-act="bill-cal" data-id="${a.id}" aria-label="Add due date to calendar">${svg('cal')} Calendar</button><button class="btn sm" data-act="stmt-list" data-id="${a.id}">Statements</button>` : ''}`; })() : ''}<button class="btn sm accent" data-act="match" data-id="${a.id}">Match</button><button class="btn sm" data-act="view-acct" data-id="${a.id}">Transactions</button><button class="btn ghost sm" data-act="edit-acct" data-id="${a.id}">Edit</button><button class="btn ghost sm" data-act="del-acct" data-id="${a.id}">Delete</button></div></div>
+          <div class="amt">${isDebt(a) ? `${money(-a.bal, {cls:a.bal < 0 ? 'neg' : ''})}<div class="sm muted" style="font-weight:600">owed</div>` : money(a.bal, {cls:a.bal < 0 ? 'neg' : ''})}</div></div>`; }).join('') : `<div class="empty">None yet.</div>`}</div></section>`).join('')}</div>`;
   }
 };
 
@@ -1035,7 +1037,8 @@ function txForm(t = {}, type){
       <div class="field" id="catWrap" ${type === 'transfer' || !simple ? 'hidden' : ''}><label for="fCatIn">Category</label><input id="fCatIn" name="category" list="catList" value="${esc(t.category || '')}" placeholder="Pick or type your own"><datalist id="catList">${cats.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></div></div>
     <div class="field"><label for="fDesc">Description</label><input id="fDesc" name="desc" value="${esc(t.desc || '')}" placeholder="${type === 'income' ? 'e.g. Paycheque' : type === 'transfer' ? 'e.g. Pay off credit card' : 'e.g. Groceries'}"></div>
     <label class="check" id="recWrap" ${simple && type !== 'transfer' ? '' : 'hidden'}><input type="checkbox" name="recurring" ${t.recurring ? 'checked' : ''}> Repeats monthly (remind me to log it)</label>
-    <p class="hint" id="trHint" ${type === 'transfer' ? '' : 'hidden'}>Transfers move money between your own accounts, like paying a credit card or topping up savings. They don’t count as spending.</p>
+    <div class="callout" id="debtHint" hidden style="background:var(--warn-soft)"></div>
+    <p class="hint" id="trHint" ${type === 'transfer' ? '' : 'hidden'}>Transfers move money between your own accounts: paying off a credit card or line of credit, borrowing from a line of credit, or topping up savings. They don’t count as income or spending.</p>
     ${foot(isNew ? 'Add' : 'Save')}`,
     async fd => {
       const ty = fd.get('type'); const amount = ty === 'adjust' ? num(fd.get('amount')) : Math.abs(num(fd.get('amount')));
@@ -1046,6 +1049,7 @@ function txForm(t = {}, type){
       const ok = await put(t.id || newId('tx_'), o); if (ok) toast(isNew ? 'Added' : 'Saved'); return ok;
     },
     form => {
+      debtWatch(form);
       form.querySelectorAll('input[name=type]').forEach(r => r.addEventListener('change', () => {
         const v = form.elements.type.value; $('#toWrap', form).hidden = v !== 'transfer'; $('#catWrap', form).hidden = v === 'transfer'; $('#recWrap', form).hidden = v === 'transfer'; $('#trHint', form).hidden = v !== 'transfer';
         $('#fAcctLbl', form).textContent = v === 'transfer' ? 'From' : v === 'income' ? 'Into account' : 'Paid from';
@@ -1054,7 +1058,7 @@ function txForm(t = {}, type){
     });
 }
 function acctForm(a = {}){
-  const isNew = !a.id; const credit = a.atype === 'credit';
+  const isNew = !a.id; const credit = isDebt(a);
   const shown = isNew ? '' : credit ? -num(a.opening) : num(a.opening);
   openDlg(`<h2 class="ttl">${isNew ? 'Add an account' : 'Edit account'}</h2>
     <div class="field"><label for="aName">Account name</label><input id="aName" name="name" required value="${esc(a.name || '')}" placeholder="e.g. Everyday chequing"></div>
@@ -1063,12 +1067,12 @@ function acctForm(a = {}){
     <div class="field"><label for="aOpen" id="aOpenLbl">${credit ? 'Amount owed when you started tracking' : 'Balance when you started tracking'}</label><input id="aOpen" name="opening" type="number" step="0.01" inputmode="decimal" value="${shown}" placeholder="0.00">
       <span class="hint">${isNew ? 'Use today’s balance from your bank app. Everything you add from now on adjusts it.' : 'Changing this shifts the current balance by the same amount. To fix a drift, use Match instead.'}</span></div>
     ${foot(isNew ? 'Add account' : 'Save')}`,
-    async fd => { const atype = fd.get('atype'); const v = num(fd.get('opening')); const o = {...strip(a), kind:'acct', name:fd.get('name').trim(), inst:(fd.get('inst')||'').trim(), atype, opening:atype === 'credit' ? -Math.abs(v) : v, created:a.created || Date.now()};
+    async fd => { const atype = fd.get('atype'); const v = num(fd.get('opening')); const o = {...strip(a), kind:'acct', name:fd.get('name').trim(), inst:(fd.get('inst')||'').trim(), atype, opening:isDebtType(atype) ? -Math.abs(v) : v, created:a.created || Date.now()};
       const ok = await put(a.id || newId('acct_'), o); if (ok) toast(isNew ? 'Account added' : 'Saved'); return ok; },
-    form => $('#aType', form).addEventListener('change', e => { $('#aOpenLbl', form).textContent = e.target.value === 'credit' ? 'Amount owed when you started tracking' : 'Balance when you started tracking'; }));
+    form => $('#aType', form).addEventListener('change', e => { $('#aOpenLbl', form).textContent = isDebtType(e.target.value) ? 'Amount owed when you started tracking' : 'Balance when you started tracking'; }));
 }
 function stmtForm(a, st = {}){
-  const cards = ACCTS().filter(x => x.atype === 'credit');
+  const cards = ACCTS().filter(x => isDebt(x));
   if (!cards.length){ toast('Add your credit card as an account first.'); acctForm({atype:'credit'}); return; }
   a = a || cards[0]; const isNew = !st.id; const {last} = cardBill(a);
   const owed = Math.max(0, -balance(a)); const sd = st.date || today();
@@ -1097,7 +1101,7 @@ function payBillForm(a){
   if (last && last.minLeft > 0 && last.minLeft < last.left) opts.push(['min', 'Minimum payment', last.minLeft]);
   if (owed > 0 && (!opts.length || Math.abs(owed - opts[0][2]) > 0.5)) opts.push(['cur', 'Current balance', owed]);
   opts.push(['other', 'Other amount', null]);
-  const from = ACCTS().filter(x => x.atype !== 'credit');
+  const from = ACCTS().filter(x => !isDebt(x));
   openDlg(`<h2 class="ttl">Pay ${esc(a.name)}</h2>${last && last.left > 0 ? `<p class="muted" style="margin:0">${dueText(last.days)} · ${dateLabel(last.due)}</p>` : ''}
     <div class="stack" style="gap:8px" role="radiogroup" aria-label="How much">${opts.map(([k, l, v], i) => `<label class="optrow"><input type="radio" name="opt" value="${k}" data-v="${v ?? ''}" ${i === 0 ? 'checked' : ''}><span>${l}</span><b>${v == null ? '' : fmt(v)}</b></label>`).join('')}</div>
     <div class="field" id="pbOther" hidden><label for="pbAmt">Amount</label><input id="pbAmt" name="other" type="number" step="0.01" min="0.01" inputmode="decimal"></div>
@@ -1139,12 +1143,46 @@ function calDlg(title, date, details){
         const el = document.createElement('a'); el.href = u; el.download = 'payment-reminder.ics'; document.body.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); });
     });
 }
+function debtWatch(form){
+  const box = $('#debtHint', form); if (!box || !form.elements.acct) return;
+  const upd = () => { const ty = form.elements.type.value; const aid = form.elements.acct.value; const a = docs.get(aid);
+    if (ty === 'income' && isDebt(a)){ box.hidden = false;
+      box.innerHTML = `<b>Paying off ${esc(a.name)}?</b> That’s a transfer from your bank account, not income. Saving it as income makes your income look bigger than it is.<div class="btns" style="margin-top:8px"><button type="button" class="btn sm primary" id="toTr">Make it a transfer</button></div>`;
+      $('#toTr', form).onclick = () => { const r = form.querySelector('input[name=type][value=transfer]'); if (!r) return; r.checked = true; r.dispatchEvent(new Event('change', {bubbles:true}));
+        const src = ACCTS().find(x => !isDebt(x)); form.elements.to.value = aid; if (src) form.elements.acct.value = src.id; upd(); }; }
+    else box.hidden = true; };
+  form.querySelectorAll('input[name=type]').forEach(r => r.addEventListener('change', upd)); form.elements.acct.addEventListener('change', upd); upd();
+}
+function misrecorded(){ return TX().filter(t => t.type === 'income' && isDebt(docs.get(t.acct)) && t.category !== 'Refund'); }
+function miscStrip(){ const m = misrecorded(); if (!m.length) return '';
+  return `<div class="banner" style="display:block;background:var(--warn-soft)"><div class="sec-h" style="margin-bottom:6px"><h2>${m.length} card or credit line payment${m.length === 1 ? ' is' : 's are'} counted as income</h2><button class="btn sm primary" data-act="fix-pays">Fix ${m.length === 1 ? 'it' : 'them'}</button></div>
+    <p class="sm" style="margin:0">Paying off a card or line of credit just moves your own money, so it should be a transfer. Right now it adds ${fmt(sum(m, t => num(t.amount)))} of fake income.</p></div>`; }
+function fixPaysDlg(){
+  const m = misrecorded(); const banks = ACCTS().filter(a => !isDebt(a));
+  if (!m.length) return; if (!banks.length){ toast('Add your bank account first.'); return acctForm(); }
+  const used = new Set();
+  const plan = m.map(t => { const tw = all('tx').find(x => !used.has(x.id) && x.type === 'expense' && !isDebt(docs.get(x.acct)) && Math.abs(num(x.amount) - num(t.amount)) < 0.005 && Math.abs(daysBetween(x.date, t.date)) <= 3); if (tw) used.add(tw.id); return {t, tw}; });
+  const loose = plan.filter(p => !p.tw).length;
+  openDlg(`<h2 class="ttl">Turn into transfers</h2><p class="muted" style="margin:0">Each payment becomes one transfer from your bank to the card or credit line, so it stops counting as income.</p>
+    <div class="tscroll"><table><thead><tr><th>Date</th><th>Paid to</th><th class="r">Amount</th><th>From</th></tr></thead><tbody>${plan.map(({t, tw}) => `<tr><td>${dateLabel(t.date)}</td><td>${esc(acctName(t.acct))}</td><td class="r">${fmt(num(t.amount))}</td><td>${tw ? esc(acctName(tw.acct)) + `<div class="t2">merges with your “${esc(tw.desc || tw.category)}” expense</div>` : '<span class="muted">Chosen below</span>'}</td></tr>`).join('')}</tbody></table></div>
+    ${loose ? `<div class="field"><label for="fxFrom">${loose === plan.length ? 'The money came from' : 'For the others, the money came from'}</label><select id="fxFrom" name="from">${banks.map(a => `<option value="${a.id}">${esc(a.name)}${a.inst ? ' · ' + esc(a.inst) : ''}</option>`).join('')}</select></div>
+      <p class="hint" style="margin:0">These will now also come out of that account’s balance. Afterwards, tap <b>Match</b> on it to check it still agrees with your bank app.</p>` : ''}
+    <p class="hint" style="margin:0">Where you also logged the same amount as spending from your bank, the two are merged into one transfer so nothing is counted twice.</p>
+    ${foot('Convert ' + plan.length)}`,
+    async fd => {
+      for (const {t, tw} of plan){
+        const o = {...strip(t), type:'transfer', acct:tw ? tw.acct : fd.get('from'), to:t.acct, category:'Transfer', desc:t.desc || `Paid ${acctName(t.acct)}`}; delete o.recurring;
+        if (!(await put(t.id, o))) return false; if (tw && !(await del(tw.id))) return false;
+      }
+      toast('Fixed. Income now shows only real income.'); return true;
+    });
+}
 function matchPick(){
   const T = totals(); if (!T.accts.length){ acctForm(); return; }
-  openDlg(`<h2 class="ttl">Match which account?</h2><p class="muted" style="margin:0">Pick one, then type what your bank app shows.</p><div class="list">${T.accts.map(a => `<button type="button" class="row" style="border:0;background:none;text-align:left;cursor:pointer;width:100%" data-act="match" data-id="${a.id}"><div class="cat" style="--c:var(--c${a.atype === 'credit' ? 9 : 1})">${svg(a.atype === 'credit' ? 'card' : 'bank')}</div><div style="min-width:0"><div class="t1">${esc(a.name)}</div><div class="t2">${esc(a.inst || '')}</div></div><b>${fmt(a.atype === 'credit' ? -a.bal : a.bal)}</b></button>`).join('')}</div><div class="form-foot"><button type="button" class="btn" data-close>Close</button></div>`, () => true);
+  openDlg(`<h2 class="ttl">Match which account?</h2><p class="muted" style="margin:0">Pick one, then type what your bank app shows.</p><div class="list">${T.accts.map(a => `<button type="button" class="row" style="border:0;background:none;text-align:left;cursor:pointer;width:100%" data-act="match" data-id="${a.id}"><div class="cat" style="--c:var(--c${isDebt(a) ? 9 : 1})">${svg(a.atype === 'loc' ? 'loan' : isDebt(a) ? 'card' : 'bank')}</div><div style="min-width:0"><div class="t1">${esc(a.name)}</div><div class="t2">${esc(a.inst || '')}</div></div><b>${fmt(isDebt(a) ? -a.bal : a.bal)}</b></button>`).join('')}</div><div class="form-foot"><button type="button" class="btn" data-close>Close</button></div>`, () => true);
 }
 function matchForm(a){
-  const credit = a.atype === 'credit'; const bal = balance(a); const shown = credit ? -bal : bal;
+  const credit = isDebt(a); const bal = balance(a); const shown = credit ? -bal : bal;
   openDlg(`<h2 class="ttl">Match balance</h2><p style="margin:0" class="muted">${esc(a.name)}${a.inst ? ' · ' + esc(a.inst) : ''}</p>
     <div class="callout">Ledger says ${credit ? 'you owe' : 'you have'} <b>${fmt(shown)}</b></div>
     <div class="field"><label for="mBal">${credit ? 'What your card app says you owe' : 'What your bank app says right now'}</label><input id="mBal" name="bank" type="number" step="0.01" inputmode="decimal" required placeholder="${shown.toFixed(2)}" style="font-size:20px;font-weight:700"></div>
@@ -1271,7 +1309,7 @@ function invTradeForm(i, side){
       <div class="field"><label for="tF">Fees</label><input id="tF" name="fee" type="number" step="0.01" min="0" inputmode="decimal" value="0"></div></div>`
     : `<div class="field"><label for="tA">Amount</label><input id="tA" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" required style="font-size:20px;font-weight:700"></div>`}
     <div class="two"><div class="field"><label for="tD">Date</label><input id="tD" name="date" type="date" required value="${today()}"></div>
-      <div class="field"><label for="tAc">${sell ? 'Money goes to' : 'Paid from'}</label><select id="tAc" name="acct">${acctOptions((ACCTS().find(a => a.atype !== 'credit') || {}).id, 'Don’t touch my accounts')}</select></div></div>
+      <div class="field"><label for="tAc">${sell ? 'Money goes to' : 'Paid from'}</label><select id="tAc" name="acct">${acctOptions((ACCTS().find(a => !isDebt(a)) || {}).id, 'Don’t touch my accounts')}</select></div></div>
     <p class="sm" id="tPrev" style="margin:0" aria-live="polite"></p>
     ${foot(sell ? (units ? 'Record sale' : 'Withdraw') : (units ? 'Record purchase' : 'Add'))}`,
     async fd => {
@@ -1293,7 +1331,7 @@ function invCloseForm(i){
   openDlg(`<h2 class="ttl">Cash out</h2><p class="muted" style="margin:0">${esc(i.name)} is removed from your investments.</p>
     <div class="two"><div class="field"><label for="cA">Amount received</label><input id="cA" name="amount" type="number" step="0.01" min="0" inputmode="decimal" required value="${(H.matured ? H.atMat : H.value).toFixed(2)}"></div>
       <div class="field"><label for="cD">Date</label><input id="cD" name="date" type="date" required value="${H.matured ? i.maturity : today()}"></div></div>
-    <div class="field"><label for="cAc">Money goes to</label><select id="cAc" name="acct">${acctOptions((ACCTS().find(a => a.atype !== 'credit') || {}).id, 'Don’t touch my accounts')}</select></div>
+    <div class="field"><label for="cAc">Money goes to</label><select id="cAc" name="acct">${acctOptions((ACCTS().find(a => !isDebt(a)) || {}).id, 'Don’t touch my accounts')}</select></div>
     ${foot('Cash out')}`,
     async fd => { const amount = num(fd.get('amount'));
       if (fd.get('acct')) { const ok = await put(newId('tx_'), {kind:'tx', type:'divest', amount, date:fd.get('date'), acct:fd.get('acct'), category:'Investing', desc:`${i.name} cashed out`, created:Date.now()}); if (!ok) return false; }
@@ -1332,7 +1370,7 @@ function payForm(l){
   openDlg(`<h2 class="ttl">${lent ? 'Money received' : 'Record payment'}</h2><p class="muted" style="margin:0">${esc(l.name)} · ${fmt(st.bal)} ${lent ? 'still owed to you' : 'left'}</p>
     <div class="two"><div class="field"><label for="pAmt">Amount</label><input id="pAmt" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" required value="${def.toFixed(2)}" style="font-size:20px;font-weight:700"></div>
       <div class="field"><label for="pDate">Date</label><input id="pDate" name="date" type="date" required value="${esc(st.nextDue && st.nextDue <= today() ? st.nextDue : today())}"></div></div>
-    ${accts.length ? `<div class="field"><label for="pAcct">${lent ? 'Into account' : 'Paid from'}</label><select id="pAcct" name="acct">${acctOptions((accts.find(a => a.atype !== 'credit') || {}).id, 'Don’t add to activity')}</select></div>` : ''}
+    ${accts.length ? `<div class="field"><label for="pAcct">${lent ? 'Into account' : 'Paid from'}</label><select id="pAcct" name="acct">${acctOptions((accts.find(a => !isDebt(a)) || {}).id, 'Don’t add to activity')}</select></div>` : ''}
     ${foot('Record')}`,
     async fd => {
       const amount = num(fd.get('amount')); const date = fd.get('date');
@@ -1437,6 +1475,7 @@ document.addEventListener('click', async e => {
     case 'edit-acct': return W && acctForm(W);
     case 'match-pick': return matchPick();
     case 'match': return W && matchForm(W);
+    case 'fix-pays': return fixPaysDlg();
     case 'stmt-add': return stmtForm(W);
     case 'stmt-list': return W && stmtList(W);
     case 'stmt-edit': { if (!W) return; const st = (W.stmts||[]).find(x => x.id === b.dataset.idx); return st && stmtForm(W, st); }
