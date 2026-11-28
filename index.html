@@ -1177,6 +1177,36 @@ function fixPaysDlg(){
       toast('Fixed. Income now shows only real income.'); return true;
     });
 }
+function delAcctDlg(a){
+  const id = a.id; const txs = all('tx').filter(t => t.acct === id || t.to === id);
+  const others = ACCTS().filter(x => x.id !== id);
+  if (!txs.length) return confirmDlg('Delete account?', `${esc(a.name)} will be removed.`, 'Delete', async () => { const ok = await del(id); if (ok) toast('Account deleted'); return ok; });
+  const links = txs.filter(t => t.type === 'transfer' && (t.acct === id ? t.to : t.acct) !== id).length;
+  openDlg(`<h2 class="ttl">Delete ${esc(a.name)}?</h2><p style="margin:0">It has ${txs.length} transaction${txs.length === 1 ? '' : 's'}. What should happen to them?</p>
+    <div class="stack" style="gap:8px" role="radiogroup" aria-label="Transactions">
+      <label class="optrow" style="align-items:flex-start"><input type="radio" name="how" value="all" checked><span>Delete them too<div class="t2" style="white-space:normal;font-weight:500">${links ? `${links} transfer${links === 1 ? '' : 's'} with your other accounts become balance adjustments there, so those balances don’t change.` : 'Nothing else changes.'}</div></span></label>
+      ${others.length ? `<label class="optrow" style="align-items:flex-start"><input type="radio" name="how" value="move"><span>Move them to another account<div class="t2" style="white-space:normal;font-weight:500">Keeps your history and stats as they are.</div></span></label>` : ''}
+    </div>
+    ${others.length ? `<div class="field" id="mvWrap" hidden><label for="mvTo">Move to</label><select id="mvTo" name="to">${others.map(x => `<option value="${x.id}">${esc(x.name)}${x.inst ? ' · ' + esc(x.inst) : ''}</option>`).join('')}</select></div>` : ''}
+    <p class="hint" style="margin:0">This can’t be undone. Copy a backup from Settings first if you might want it back.</p>
+    <div class="form-foot"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary danger" style="color:var(--primary-ink)">Delete account</button></div>`,
+    async fd => {
+      const how = fd.get('how'), dest = fd.get('to'); let n = 0;
+      for (const t of txs){
+        if (how === 'move'){
+          const o = strip(t); if (o.acct === id) o.acct = dest; if (o.to === id) o.to = dest;
+          if (o.type === 'transfer' && o.acct === o.to){ if (!(await del(t.id))) return false; continue; } // became a transfer to itself
+          if (!(await put(t.id, o))) return false;
+        } else if (t.type === 'transfer' && (t.acct === id ? t.to : t.acct) !== id){
+          const keep = t.acct === id ? t.to : t.acct; const amt = t.acct === id ? num(t.amount) : -num(t.amount);
+          if (!(await put(t.id, {kind:'tx', type:'adjust', amount:amt, date:t.date, acct:keep, category:'Adjustment', desc:`${t.desc || 'Transfer'} (${a.name} removed)`, created:t.created || Date.now()}))) return false;
+        } else if (!(await del(t.id))) return false;
+        n++;
+      }
+      const ok = await del(id); if (ok){ toast(how === 'move' ? `Moved ${n} transactions and deleted ${a.name}` : `Deleted ${a.name} and its transactions`); if (view.act.acct === id) view.act.acct = 'all'; if (view.homeAcct === id) view.homeAcct = 'all'; } return ok;
+    },
+    f => f.querySelectorAll('input[name=how]').forEach(r => r.addEventListener('change', () => { const w = $('#mvWrap', f); if (w) w.hidden = f.elements.how.value !== 'move'; })));
+}
 function matchPick(){
   const T = totals(); if (!T.accts.length){ acctForm(); return; }
   openDlg(`<h2 class="ttl">Match which account?</h2><p class="muted" style="margin:0">Pick one, then type what your bank app shows.</p><div class="list">${T.accts.map(a => `<button type="button" class="row" style="border:0;background:none;text-align:left;cursor:pointer;width:100%" data-act="match" data-id="${a.id}"><div class="cat" style="--c:var(--c${isDebt(a) ? 9 : 1})">${svg(a.atype === 'loc' ? 'loan' : isDebt(a) ? 'card' : 'bank')}</div><div style="min-width:0"><div class="t1">${esc(a.name)}</div><div class="t2">${esc(a.inst || '')}</div></div><b>${fmt(isDebt(a) ? -a.bal : a.bal)}</b></button>`).join('')}</div><div class="form-foot"><button type="button" class="btn" data-close>Close</button></div>`, () => true);
@@ -1486,9 +1516,7 @@ document.addEventListener('click', async e => {
     case 'bill-cal': { if (!W) return; const {last} = cardBill(W); if (!last) return stmtForm(W);
       return calDlg(`Pay ${W.name}`, last.due, `Statement ${fmt(num(last.amount))}${num(last.min) ? ` · minimum ${fmt(num(last.min))}` : ''}`); }
     case 'view-acct': view.act = {month:'all', acct:id, type:'all', cat:'all', q:''}; location.hash = 'activity'; return;
-    case 'del-acct': { if (!W) return; const n = all('tx').filter(t => t.acct === id || t.to === id).length;
-      if (n) return confirmDlg('Account has activity', `${esc(W.name)} has ${n} transaction${n === 1 ? '' : 's'}. Delete or move them to another account first, so your history stays accurate.`, 'Show transactions', () => { view.act = {month:'all', acct:id, type:'all', cat:'all', q:''}; location.hash = 'activity'; return true; });
-      return confirmDlg('Delete account?', `${esc(W.name)} will be removed.`, 'Delete', async () => { const ok = await del(id); if (ok) toast('Account deleted'); return ok; }); }
+    case 'del-acct': return W && delAcctDlg(W);
     case 'add-inv': return invForm();
     case 'inv-open': return W && invDetail(W);
     case 'edit-inv': return W && invForm(W);
