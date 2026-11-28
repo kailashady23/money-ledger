@@ -274,6 +274,7 @@ td.r,th.r{text-align:right}
 </div></header>
 <main class="main" id="main"><div class="loading">Loading your money…</div></main>
 <dialog id="dlg" aria-label="Form"></dialog>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script>
 "use strict";
@@ -527,12 +528,12 @@ async function put(id, obj){
   if (Store.mode === 'demo'){ demoPrompt(); return false; }
   if (Store.mode === 'loading'){ toast('Still loading your data. Try again in a moment.'); return false; }
   if (Store.mode === 'db') return dbCall(() => Store.col.doc(id).set(obj));
-  docs.set(id, obj); saveLocal(); renderAll(); return true;
+  docs.set(id, obj); saveLocal(); markDirty(id); renderAll(); return true;
 }
 async function del(id){
   if (Store.mode === 'demo'){ demoPrompt(); return false; }
   if (Store.mode === 'db') return dbCall(() => Store.col.doc(id).delete());
-  docs.delete(id); saveLocal(); renderAll(); return true;
+  docs.delete(id); saveLocal(); markDirty(id); renderAll(); return true;
 }
 const strip = d => { const o = {...d}; delete o.id; delete o.H; delete o.st; delete o.bal; return o; };
 function enterDemo(real){ Store.real = real; Store.mode = 'demo'; docs = new Map(Object.entries(sampleDocs())); renderAll(); }
@@ -650,6 +651,7 @@ function renderSync(){
   else if (m === 'local'){ cls = 'warn'; txt = 'Saved on this device'; }
   else if (m === 'demo'){ cls = 'warn'; txt = 'Example data'; }
   if (Store.note){ cls = 'warn'; txt = 'Offline'; }
+  if (typeof Sync !== 'undefined' && Sync.on){ cls = Sync.err ? 'warn' : 'ok'; txt = Sync.busy ? 'Syncing…' : Sync.err ? 'Not synced' : 'Synced'; }
   $('#sync').innerHTML = `<span class="dot ${cls}"></span><span class="hide-sm">${txt}</span>`;
   $('#sync').title = Store.note || txt;
 }
@@ -967,6 +969,7 @@ const pgSettings = {
       <section class="card"><h2 style="margin-bottom:10px">Currency</h2>
         <div class="toolbar"><label class="flbl" for="sCur">Show amounts in</label><select id="sCur" style="background:var(--surface-2)">${CURRENCIES.map(c => `<option ${s.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
         <p class="sm muted" style="margin:6px 0 0">Changes the symbol only; amounts aren’t converted.</p></section>
+      ${syncCard()}
       <section class="card"><h2 style="margin-bottom:10px">Your data</h2><p style="margin:0 0 12px">${where}</p>
         <div class="btns"><button class="btn" data-act="copy-json">Copy full backup</button><button class="btn" data-act="copy-csv">Copy transactions as CSV</button><button class="btn" data-act="import">Restore from backup</button></div>
         <p class="sm muted">A backup moves everything between the phone app and the Claude page. The CSV pastes into Excel or Google Sheets. ${n} items stored.</p></section>
@@ -1402,7 +1405,7 @@ function importDlg(){
       const items = data && data.docs && typeof data.docs === 'object' ? Object.entries(data.docs) : null;
       if (!items || !items.length){ toast('No items found in that backup.'); return false; }
       const valid = items.filter(([id, d]) => /^[A-Za-z0-9_\-.~:@+]{1,190}$/.test(id) && d && ['acct','tx','inv','loan','goal','settings'].includes(d.kind));
-      if (Store.mode === 'local'){ valid.forEach(([id, d]) => docs.set(id, d)); saveLocal(); renderAll(); }
+      if (Store.mode === 'local'){ valid.forEach(([id, d]) => { docs.set(id, d); markDirty(id); }); saveLocal(); renderAll(); }
       else { for (const [id, d] of valid){ if (!(await put(id, d))) return false; } }
       toast(`Restored ${valid.length} items`); return true;
     });
@@ -1473,7 +1476,7 @@ document.addEventListener('click', async e => {
     case 'import': return Store.mode === 'demo' ? demoPrompt() : importDlg();
     case 'wipe': return Store.mode === 'demo' ? demoPrompt() : confirmDlg('Delete all your data?', 'Every account, transaction, investment, loan, goal and budget will be gone. This can’t be undone.', 'Delete everything', async () => {
       const keepCur = S().currency;
-      if (Store.mode === 'local'){ docs = new Map([['settings', {...DEFAULT_SETTINGS, currency:keepCur}]]); saveLocal(); renderAll(); }
+      if (Store.mode === 'local'){ const old = [...docs.keys()]; docs = new Map([['settings', {...DEFAULT_SETTINGS, currency:keepCur}]]); saveLocal(); old.forEach(markDirty); markDirty('settings'); renderAll(); }
       else { for (const k of [...docs.keys()]) if (k !== 'settings'){ if (!(await del(k))) return false; } await put('settings', {...DEFAULT_SETTINGS, currency:keepCur}); }
       toast('All data deleted'); return true; });
   }
@@ -1482,8 +1485,136 @@ document.addEventListener('click', async e => {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => Store.mode !== 'loading' && !dlg.open && renderAll());
 new MutationObserver(() => Store.mode !== 'loading' && !dlg.open && renderAll()).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
 
+/* ================= cloud sync (GitHub version, Supabase, end-to-end encrypted) ================= */
+const SB_URL = 'https://ivwmajbzqswimfzqcfgg.supabase.co', SB_KEY = 'sb_publishable_O0QZTGTWpANTZgqRaJto5Q_-Ug23LR_';
+const Sync = {sb:null, user:null, key:null, on:false, busy:false, again:false, err:'', timer:null, ready:false};
+const SYNC_KEY = 'money-ledger.sync';
+function syncState(){ try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch { return {}; } }
+function saveSync(st){ try { localStorage.setItem(SYNC_KEY, JSON.stringify(st)); } catch {} }
+function b64(buf){ const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function deriveKey(pass, salt){ const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({name:'PBKDF2', salt:unb64(salt), iterations:250000, hash:'SHA-256'}, base, {name:'AES-GCM', length:256}, true, ['encrypt', 'decrypt']); }
+async function enc(obj){ const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, Sync.key, new TextEncoder().encode(JSON.stringify(obj)))); const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return b64(out); }
+async function dec(str){ const u = unb64(str); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM', iv:u.slice(0, 12)}, Sync.key, u.slice(12)))); }
+const syncAvailable = () => !window.claude && !!window.supabase && !!window.crypto && !!crypto.subtle;
+function markDirty(id){ if (!Sync.on) return; const st = syncState(); st.dirty = st.dirty || {}; st.dirty[id] = Date.now(); saveSync(st); clearTimeout(Sync.timer); Sync.timer = setTimeout(syncNow, 1200); }
+function syncStatusText(){ const st = syncState(); return Sync.busy ? 'Syncing…' : Sync.err ? Sync.err : st.last ? `Last synced ${new Date(st.last).toLocaleString(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'})}` : 'Not synced yet'; }
+function syncUI(){ renderSync(); const el = document.getElementById('syncStatus'); if (el) el.textContent = syncStatusText(); }
+async function syncInit(){
+  if (!syncAvailable()) return;
+  try {
+    Sync.sb = window.supabase.createClient(SB_URL, SB_KEY, {auth:{persistSession:true, autoRefreshToken:true, storageKey:'ml-auth', detectSessionInUrl:true}});
+    const {data} = await Sync.sb.auth.getSession(); Sync.user = data && data.session ? data.session.user : null;
+    Sync.sb.auth.onAuthStateChange((ev, session) => { const was = Sync.user && Sync.user.id; Sync.user = session ? session.user : null; if ((Sync.user && Sync.user.id) !== was && page() === 'preferences' && !dlg.open) renderAll(); });
+    const st = syncState();
+    if (Sync.user && st.key && st.uid === Sync.user.id){ Sync.key = await crypto.subtle.importKey('raw', unb64(st.key), 'AES-GCM', false, ['encrypt', 'decrypt']); Sync.on = true; }
+  } catch { Sync.sb = null; }
+  Sync.ready = true; if (page() === 'preferences' && !dlg.open) renderAll();
+  if (Sync.on) syncNow();
+  setInterval(() => { if (Sync.on && document.visibilityState === 'visible') syncNow(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (Sync.on && document.visibilityState === 'visible') syncNow(); });
+  window.addEventListener('online', () => { if (Sync.on) syncNow(); });
+}
+async function syncNow(){
+  if (!Sync.on) return; if (Sync.busy){ Sync.again = true; return; }
+  Sync.busy = true; Sync.err = ''; syncUI();
+  try {
+    const uid = Sync.user.id; let st = syncState();
+    const since = st.since ? new Date(Date.parse(st.since) - 120000).toISOString() : '1970-01-01T00:00:00Z';
+    let maxT = st.since || null, from = 0, changed = false;
+    for (;;){
+      const {data, error} = await Sync.sb.from('ledger_docs').select('id,data,deleted,updated_at').gt('updated_at', since).neq('id', '_meta').order('updated_at', {ascending:true}).range(from, from + 999);
+      if (error) throw error;
+      st = syncState(); const dirty = st.dirty || {};
+      for (const r of data){
+        if (!maxT || r.updated_at > maxT) maxT = r.updated_at;
+        if (dirty[r.id] > 1) continue; // unsent local edit wins
+        if (r.deleted || !r.data){ if (docs.has(r.id)){ docs.delete(r.id); changed = true; } }
+        else { let d; try { d = await dec(r.data); } catch { throw new Error('decrypt'); } if (JSON.stringify(docs.get(r.id)) !== JSON.stringify(d)){ docs.set(r.id, d); changed = true; } }
+        if (dirty[r.id] === 1) delete dirty[r.id];
+      }
+      st.dirty = dirty; saveSync(st);
+      if (data.length < 1000) break; from += 1000;
+    }
+    if (changed){ saveLocal(); if (!dlg.open) renderAll(); }
+    st = syncState(); const dirty = {...(st.dirty || {})}; const ids = Object.keys(dirty);
+    for (let i = 0; i < ids.length; i += 200){
+      const chunk = ids.slice(i, i + 200); const rows = [];
+      for (const id of chunk){ const d = docs.get(id); rows.push({user_id:uid, id, data:d ? await enc(d) : null, deleted:!d}); }
+      const {error} = await Sync.sb.from('ledger_docs').upsert(rows, {onConflict:'user_id,id'}); if (error) throw error;
+      const s2 = syncState(); s2.dirty = s2.dirty || {}; for (const id of chunk) if (s2.dirty[id] === dirty[id]) delete s2.dirty[id]; saveSync(s2);
+    }
+    const s3 = syncState(); if (maxT) s3.since = maxT; s3.last = new Date().toISOString(); saveSync(s3);
+  } catch (e) {
+    Sync.err = e && e.message === 'decrypt' ? 'Your sync passphrase doesn’t match the saved data.' : !navigator.onLine ? 'Offline. Changes sync when you’re back online.' : 'Sync failed. It will try again shortly.';
+  }
+  Sync.busy = false; syncUI();
+  if (Sync.again){ Sync.again = false; setTimeout(syncNow, 300); }
+}
+async function syncEnable(pass){
+  const uid = Sync.user.id;
+  const {data, error} = await Sync.sb.from('ledger_docs').select('data').eq('id', '_meta').maybeSingle();
+  if (error) throw error;
+  if (data && data.data){ const meta = JSON.parse(data.data); Sync.key = await deriveKey(pass, meta.salt); let ok = false; try { ok = (await dec(meta.check)) === 'ok'; } catch {} if (!ok){ Sync.key = null; return 'wrong'; } }
+  else { const salt = b64(crypto.getRandomValues(new Uint8Array(16))); Sync.key = await deriveKey(pass, salt); const meta = {v:1, salt, check:await enc('ok')};
+    const r = await Sync.sb.from('ledger_docs').upsert({user_id:uid, id:'_meta', data:JSON.stringify(meta), deleted:false}, {onConflict:'user_id,id'}); if (r.error) throw r.error; }
+  const raw = await crypto.subtle.exportKey('raw', Sync.key);
+  if (Store.mode === 'demo'){ Store.mode = 'local'; docs = new Map(); saveLocal(); }
+  const dirty = {}; for (const id of docs.keys()) dirty[id] = 1; // existing local items: the cloud copy wins if both have them
+  saveSync({uid, key:b64(raw), dirty, since:null});
+  Sync.key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  Sync.on = true; await syncNow(); return 'ok';
+}
+function syncCard(){
+  if (window.claude) return '';
+  const head = '<h2 style="margin-bottom:10px">Sync across devices</h2>';
+  if (!Sync.ready) return `<section class="card">${head}<p class="sm muted" style="margin:0">Loading…</p></section>`;
+  if (!Sync.sb) return `<section class="card">${head}<p class="sm muted" style="margin:0">Sync couldn’t load. Check your internet connection, then close and reopen the app.</p></section>`;
+  if (Sync.on) return `<section class="card">${head}<p style="margin:0 0 4px">On for <b>${esc(Sync.user.email)}</b>. Changes sync to your other devices automatically, encrypted with your passphrase.</p>
+    <p class="sm muted" id="syncStatus" style="margin:0 0 12px" aria-live="polite">${esc(syncStatusText())}</p>
+    <div class="btns"><button class="btn accent" data-act="sync-now">Sync now</button><button class="btn ghost" data-act="sync-out">Sign out</button></div></section>`;
+  if (Sync.user) return `<section class="card">${head}<p style="margin:0 0 12px">Signed in as <b>${esc(Sync.user.email)}</b>. Now set your sync passphrase. On your first device, choose one; on every other device, type the same one.</p>
+    <form id="syncPass" class="stack" style="gap:10px" novalidate>
+      <div class="field"><label for="spP">Sync passphrase</label><input id="spP" name="p" type="password" autocomplete="new-password" minlength="8" required></div>
+      <div class="field"><label for="spC">Type it again</label><input id="spC" name="c" type="password" autocomplete="new-password" required></div>
+      <p class="hint" style="margin:0">Your data is locked with this before it leaves the device, so nobody else can read it, Supabase included. If you forget it, the synced copy can’t be opened, so keep a backup too.</p>
+      <div class="btns"><button type="submit" class="btn primary">Turn on sync</button><button type="button" class="btn ghost" data-act="sync-out">Sign out</button></div></form></section>`;
+  return `<section class="card">${head}<p style="margin:0 0 12px">Sign in to keep this app in sync on your phone and PC.</p>
+    <form id="syncAuth" class="stack" style="gap:10px" novalidate>
+      <div class="field"><label for="saE">Email</label><input id="saE" name="e" type="email" autocomplete="username" required></div>
+      <div class="field"><label for="saP">Password</label><input id="saP" name="p" type="password" autocomplete="current-password" minlength="8" required></div>
+      <div class="btns"><button type="submit" class="btn primary" name="mode" value="in">Sign in</button><button type="submit" class="btn" name="mode" value="up">Create account</button></div>
+      <p class="hint" style="margin:0">New here? Tap <b>Create account</b>, confirm the email you get, then come back and sign in.</p></form></section>`;
+}
+document.addEventListener('submit', async e => {
+  const f = e.target; if (f.id !== 'syncAuth' && f.id !== 'syncPass') return;
+  e.preventDefault(); if (!f.reportValidity()) return;
+  const btns = f.querySelectorAll('button'); btns.forEach(b => b.disabled = true);
+  try {
+    if (f.id === 'syncAuth'){
+      const email = f.e.value.trim(), password = f.p.value; const up = e.submitter && e.submitter.value === 'up';
+      if (up){ const {data, error} = await Sync.sb.auth.signUp({email, password, options:{emailRedirectTo:location.origin + location.pathname}});
+        if (error) toast(error.message); else if (data.session){ Sync.user = data.session.user; renderAll(); } else toast('Check your email and tap the confirm link, then sign in here.'); }
+      else { const {data, error} = await Sync.sb.auth.signInWithPassword({email, password});
+        if (error) toast(/confirm/i.test(error.message) ? 'Confirm your email first: tap the link Supabase sent you.' : 'Email or password is wrong.'); else { Sync.user = data.user; renderAll(); } }
+    } else {
+      const p = f.p.value, c = f.c.value; if (p.length < 8){ toast('Use at least 8 characters.'); return; } if (p !== c){ toast('The two passphrases don’t match.'); return; }
+      toast('Turning on sync…'); const r = await syncEnable(p);
+      if (r === 'wrong') toast('That passphrase doesn’t match the one used on your other device.'); else { toast(Sync.err || 'Sync is on'); renderAll(); }
+    }
+  } catch { toast(navigator.onLine ? 'Something went wrong. Try again.' : 'You’re offline. Connect and try again.'); }
+  finally { btns.forEach(b => b.disabled = false); }
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act="sync-now"],[data-act="sync-out"]'); if (!b) return;
+  if (b.dataset.act === 'sync-now') return syncNow();
+  try { await Sync.sb.auth.signOut(); } catch {}
+  saveSync({}); Sync.on = false; Sync.key = null; Sync.user = null; Sync.err = ''; renderAll(); toast('Signed out. Your data stays on this device.');
+});
+
 renderNav();
 connect();
+syncInit();
 </script>
 <script>
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
