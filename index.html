@@ -1602,7 +1602,7 @@ document.addEventListener('submit', async e => {
       toast('Turning on sync…'); const r = await syncEnable(p);
       if (r === 'wrong') toast('That passphrase doesn’t match the one used on your other device.'); else { toast(Sync.err || 'Sync is on'); renderAll(); }
     }
-  } catch { toast(navigator.onLine ? 'Something went wrong. Try again.' : 'You’re offline. Connect and try again.'); }
+  } catch (err) { const msg = err && (err.message || err.error_description || err.hint) || String(err); toast(navigator.onLine ? 'Sync error: ' + msg : 'You’re offline. Connect and try again.'); clearTimeout(toastT); toastT = setTimeout(() => { const t = $('.toast'); if (t) t.remove(); }, 9000); }
   finally { btns.forEach(b => b.disabled = false); }
 });
 document.addEventListener('click', async e => {
