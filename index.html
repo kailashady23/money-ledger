@@ -245,6 +245,12 @@ td.r,th.r{text-align:right}
 .bill{margin-top:10px;background:var(--surface-2);border-radius:12px;padding:10px 12px;display:grid;gap:2px}
 .bill .t2{white-space:normal}
 .bill-h{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700}
+.util{margin-top:10px;display:grid;gap:6px}
+.util-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.util-h b{font-size:14px}
+.util-bar{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden}
+.util-fill{display:block;height:100%;border-radius:99px;background:var(--good);transition:width .4s ease}
+.util-fill.warn{background:var(--warn)} .util-fill.bad{background:var(--bad)}
 /* notes */
 .note{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:start;padding:11px 0}
 .note + .note{border-top:1px solid var(--line)}
@@ -487,6 +493,9 @@ function cardStmts(a){
   });
 }
 function cardBill(a){ const ss = cardStmts(a); const last = ss[ss.length - 1] || null; const next = last ? addMonths(last.date, 1) : null; return {ss, last, expect: next && today() >= next ? next : null}; }
+// Credit utilization: how much of a card or credit line limit is in use
+function util(a, bal){ const limit = num(a.limit); if (!limit || !isDebt(a)) return null; const owed = Math.max(0, -(bal ?? balance(a))); const pct = owed / limit * 100; return {limit, owed, avail: Math.max(0, limit - owed), pct, tone: pct >= 75 ? 'bad' : pct >= 30 ? 'warn' : 'good'}; }
+function utilBar(a){ const u = util(a); if (!u) return ''; return `<div class="util"><div class="util-h"><span class="t2">Using ${fmt(u.owed, 0)} of ${fmt(u.limit, 0)}</span><b class="${u.tone === 'bad' ? 'neg' : ''}">${Math.round(u.pct)}%</b></div><div class="util-bar" role="meter" aria-label="Credit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(u.pct)}"><span class="util-fill ${u.tone}" style="width:${Math.min(100, u.pct).toFixed(1)}%"></span></div><div class="t2">${fmt(u.avail, 0)} available</div></div>`; }
 function dueText(days){ return days < 0 ? `${-days} day${days === -1 ? '' : 's'} overdue` : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : `Due in ${days} days`; }
 function duePill(st){ if (st.state === 'paid') return '<span class="pill good">Paid</span>'; if (st.state === 'minpaid') return '<span class="pill warn">Minimum paid</span>'; return `<span class="pill ${st.days < 0 ? 'bad' : st.days <= 3 ? 'warn' : st.days <= 7 ? 'acc' : ''}">${dueText(st.days)}</span>`; }
 function reminders(){
@@ -508,8 +517,8 @@ function remRow(r){
 }
 function cardBlock(a){
   const {ss, last, expect} = cardBill(a);
-  if (!last) return `<div class="bill"><div class="t2">Add your statement to get due-date reminders.</div></div>`;
-  return `<div class="bill"><div class="bill-h"><span>Statement ${fmt(num(last.amount))}</span>${duePill(last)}</div>
+  if (!last) return `${utilBar(a)}<div class="bill"><div class="t2">Add your statement to get due-date reminders.</div></div>`;
+  return `${utilBar(a)}<div class="bill"><div class="bill-h"><span>Statement ${fmt(num(last.amount))}</span>${duePill(last)}</div>
     <div class="t2">Due ${dateLabel(last.due)}${num(last.min) ? ` · minimum ${fmt(num(last.min))}` : ''}${last.paid > 0 && last.left > 0 ? ` · ${fmt(last.paid)} paid, ${fmt(last.left)} left` : ''}</div>
     ${expect ? `<div class="t2" style="color:var(--accent);font-weight:700">New statement expected around ${dateLabel(expect)}</div>` : ''}</div>`;
 }
@@ -1187,10 +1196,13 @@ function acctForm(a = {}){
       <div class="field"><label for="aType">Type</label><select id="aType" name="atype">${Object.entries(ACCT_TYPES).map(([k, v]) => `<option value="${k}" ${a.atype === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
     <div class="field"><label for="aOpen" id="aOpenLbl">${credit ? 'Amount owed when you started tracking' : 'Balance when you started tracking'}</label><input id="aOpen" name="opening" type="number" step="0.01" inputmode="decimal" value="${shown}" placeholder="0.00">
       <span class="hint">${isNew ? 'Use today’s balance from your bank app. Everything you add from now on adjusts it.' : 'Changing this shifts the current balance by the same amount. To fix a drift, use Match instead.'}</span></div>
+    <div class="field" id="aLimWrap" ${isDebt(a) ? '' : 'hidden'}><label for="aLim">Credit limit</label><input id="aLim" name="limit" type="number" step="0.01" min="0" inputmode="decimal" value="${num(a.limit) ? num(a.limit) : ''}" placeholder="e.g. 5000">
+      <span class="hint">Your approved limit, from your card or credit line statement. Used to track how much of it you're using.</span></div>
     ${foot(isNew ? 'Add account' : 'Save')}`,
-    async fd => { const atype = fd.get('atype'); const v = num(fd.get('opening')); const o = {...strip(a), kind:'acct', name:fd.get('name').trim(), inst:(fd.get('inst')||'').trim(), last4:(fd.get('last4')||'').replace(/\D/g, '').slice(-4), atype, opening:isDebtType(atype) ? -Math.abs(v) : v, created:a.created || Date.now()};
+    async fd => { const atype = fd.get('atype'); const v = num(fd.get('opening')); const lim = isDebtType(atype) ? Math.abs(num(fd.get('limit'))) : 0; const o = {...strip(a), kind:'acct', name:fd.get('name').trim(), inst:(fd.get('inst')||'').trim(), last4:(fd.get('last4')||'').replace(/\D/g, '').slice(-4), atype, opening:isDebtType(atype) ? -Math.abs(v) : v, created:a.created || Date.now()};
+      if (lim > 0) o.limit = lim; else delete o.limit;
       const ok = await put(a.id || newId('acct_'), o); if (ok) toast(isNew ? 'Account added' : 'Saved'); return ok; },
-    form => $('#aType', form).addEventListener('change', e => { $('#aOpenLbl', form).textContent = isDebtType(e.target.value) ? 'Amount owed when you started tracking' : 'Balance when you started tracking'; }));
+    form => $('#aType', form).addEventListener('change', e => { $('#aOpenLbl', form).textContent = isDebtType(e.target.value) ? 'Amount owed when you started tracking' : 'Balance when you started tracking'; $('#aLimWrap', form).hidden = !isDebtType(e.target.value); }));
 }
 function stmtForm(a, st = {}){
   const cards = ACCTS().filter(x => isDebt(x));
@@ -1812,10 +1824,10 @@ document.addEventListener('click', async e => {
 
 renderNav();
 connect();
-syncInit();
 </script>
 <script>
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+syncInit();
 </script>
 </body>
 </html>
