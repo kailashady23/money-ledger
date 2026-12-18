@@ -452,7 +452,8 @@ function holding(h){
   const cost = sum(contribs, c => num(c.amount)); const value = num(h.value);
   return {...base, cost, value, gain:value - cost, contribs};
 }
-const INV = () => all('inv').map(h => ({...h, H:holding(h)})).sort((a, b) => b.H.value - a.H.value);
+const INV_ALL = () => all('inv').map(h => ({...h, H:holding(h)}));
+const INV = () => INV_ALL().filter(i => !i.archived).sort((a, b) => b.H.value - a.H.value);
 function totals(){
   const accts = ACCTS().map(a => ({...a, bal:balance(a)}));
   const cash = sum(accts.filter(a => !isDebt(a)), a => a.bal);
@@ -986,10 +987,19 @@ const pgAccounts = {
 };
 
 /* ================= INVESTING ================= */
+function archivedCard(){
+  const arch = INV_ALL().filter(i => i.archived).sort((a, b) => (b.archivedOn || '').localeCompare(a.archivedOn || ''));
+  if (!arch.length) return '';
+  const real = sum(arch, i => i.H.realized);
+  return `<section class="card"><div class="sec-h"><h2>Sold and archived</h2><span class="sm" style="font-weight:700">${fmtS(real, 0)} realized</span></div>
+    <p class="sm muted" style="margin:0 0 8px">Hidden from your list. Their profit or loss from sales still counts in your totals.</p>
+    <div class="list">${arch.map(i => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div style="min-width:0"><div class="t1">${esc(i.name)}</div><div class="t2">${i.archivedOn ? 'Archived ' + dateLabel(i.archivedOn) : 'Archived'}</div></div><b class="${i.H.realized >= 0 ? 'pos' : 'neg'}">${fmtS(i.H.realized, 0)}</b></div>`).join('')}</div></section>`;
+}
 const pgInvesting = {
   html(){
     const invs = INV(); const ty = view.invType; const shown = ty === 'all' ? invs : invs.filter(i => i.H.t === ty);
-    const val = sum(shown, i => i.H.value), cost = sum(shown, i => i.H.cost), gain = val - cost, real = sum(shown, i => i.H.realized);
+    const val = sum(shown, i => i.H.value), cost = sum(shown, i => i.H.cost), gain = val - cost;
+    const real = sum(INV_ALL().filter(i => ty === 'all' || i.H.t === ty), i => i.H.realized);
     const types = [...new Set(invs.map(i => i.H.t))];
     const byT = types.map(t => [t, sum(invs.filter(i => i.H.t === t), i => i.H.value)]).sort((a, b) => b[1] - a[1]);
     const byW = Object.entries(shown.reduce((o, i) => { const k = i.wrap || 'Not set'; o[k] = (o[k]||0) + i.H.value; return o; }, {})).sort((a, b) => b[1] - a[1]);
@@ -1011,6 +1021,7 @@ const pgInvesting = {
           ${stale ? `<p class="sm muted" style="margin:14px 0 0">${stale} holding${stale === 1 ? '' : 's'} not updated in over a month. Tap <b>Update</b> to enter today’s price.</p>` : ''}
         </section>
         ${notesCard()}
+        ${archivedCard()}
         ${groups.length ? groups.map(([t, list]) => `<section class="card"><div class="sec-h"><h2>${esc(INV_T[t].label)}</h2><span class="sm" style="font-weight:700">${fmt(sum(list, i => i.H.value), 0)}</span></div>
           <div class="list">${list.map(invRow).join('')}</div></section>`).join('') : '<section class="card"><div class="empty">No investments yet. Add stocks, ETFs, crypto, GICs or FDs, gold, a pension, property or anything else you own.</div></section>'}
       </div>
@@ -1439,7 +1450,11 @@ function invDetail(i){
     body = `<div class="kv"><div><span>Holding</span><b>${+H.units.toFixed(6)} ${esc(T.unit)}</b></div><div><span>Avg cost</span><b>${fmt(H.avg)}</b></div><div><span>Price</span><b>${fmt(num(i.price))}</b></div><div><span>Cost basis</span><b>${fmt(H.cost)}</b></div>${H.realized ? `<div><span>Realized</span><b class="${H.realized >= 0 ? 'pos' : 'neg'}">${fmtS(H.realized)}</b></div>` : ''}</div>
       <p class="hint" style="margin:0">Price last updated ${dateLabel(i.priceDate) || 'never'}.</p>
       <div class="tscroll"><table><thead><tr><th>Date</th><th></th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th></th></tr></thead><tbody>${[...(i.lots||[])].map((l, k) => ({...l, k})).sort((a, b) => b.date.localeCompare(a.date)).map(l => `<tr><td>${dateLabel(l.date)}</td><td><span class="pill ${l.side === 'sell' ? 'warn' : 'good'}">${l.side === 'sell' ? 'Sell' : 'Buy'}</span></td><td class="r">${+num(l.units).toFixed(6)}</td><td class="r">${fmt(num(l.price))}</td><td class="r">${fmt(num(l.units)*num(l.price) + (l.side === 'sell' ? -1 : 1)*num(l.fee))}</td><td class="r"><button type="button" class="btn ghost sm" data-act="lot-del" data-id="${i.id}" data-idx="${l.k}">Remove</button></td></tr>`).join('')}</tbody></table></div>`;
-    actions = `<button type="button" class="btn accent" data-act="inv-price" data-id="${i.id}">Update price</button><button type="button" class="btn" data-act="inv-buy" data-id="${i.id}">Buy more</button><button type="button" class="btn" data-act="inv-sell" data-id="${i.id}">Sell</button>`;
+    const soldOut = H.units <= 1e-9 && (i.lots || []).length > 0;
+    if (soldOut) body = `<div class="callout">You have sold all of this. Archive it to hide it from your list. Its profit or loss from the sales stays in your totals.</div>` + body;
+    actions = i.archived
+      ? `<button type="button" class="btn" data-act="inv-restore" data-id="${i.id}">Restore to list</button>`
+      : `<button type="button" class="btn accent" data-act="inv-price" data-id="${i.id}">Update price</button><button type="button" class="btn" data-act="inv-buy" data-id="${i.id}">Buy more</button><button type="button" class="btn" data-act="inv-sell" data-id="${i.id}">Sell</button>` + (soldOut ? `<button type="button" class="btn ghost" data-act="inv-archive" data-id="${i.id}">Archive</button>` : '');
   } else if (H.m === 'fixed'){
     body = `<div class="kv"><div><span>Deposited</span><b>${fmt(num(i.principal))}</b></div><div><span>Rate</span><b>${num(i.rate)}% ${{1:'yearly', 4:'quarterly', 12:'monthly', 0:'simple'}[num(i.comp)] || ''}</b></div><div><span>Started</span><b>${dateLabel(i.start)}</b></div><div><span>Matures</span><b>${dateLabel(i.maturity)}</b></div><div><span>At maturity</span><b>${fmt(H.atMat)}</b></div></div>
       <div class="callout">${H.matured ? `Matured on ${dateLabel(i.maturity)}. If the money went back to your bank, tap <b>Cash out</b> so your accounts match.` : `${H.daysLeft} days to go. The value grows automatically each day; nothing to update.`}</div>`;
@@ -1662,6 +1677,8 @@ document.addEventListener('click', async e => {
     case 'del-acct': return W && delAcctDlg(W);
     case 'add-inv': return invForm();
     case 'inv-open': return W && invDetail(W);
+    case 'inv-archive': { if (!W) return; const o = strip(W); o.archived = true; o.archivedOn = today(); if (await put(id, o)){ toast('Archived. Profit and loss from sales is kept.'); invDetail({...o, id}); } return; }
+    case 'inv-restore': { if (!W) return; const o = strip(W); delete o.archived; delete o.archivedOn; if (await put(id, o)){ toast('Back in your list'); invDetail({...o, id}); } return; }
     case 'edit-inv': return W && invForm(W);
     case 'inv-price': return W && invPriceForm(W);
     case 'inv-buy': return W && invTradeForm(W, 'buy');
