@@ -345,7 +345,7 @@ const EXP_CATS = ['Housing','Groceries','Dining out','Transport','Utilities','Ph
 const INC_CATS = ['Salary','Freelance','Business','Interest','Dividends','Rental','Refund','Gift','Loan received','Other'];
 const CAT_C = {Housing:1, Groceries:2, 'Dining out':10, Transport:6, Utilities:7, 'Phone & internet':4, Shopping:9, Health:8, Insurance:5, Entertainment:4, Subscriptions:6, Travel:1, Education:3, Gifts:10, Charity:6, Fees:5, 'Loan payment':5, Salary:3, Freelance:8, Business:3, Interest:8, Dividends:3, Rental:7, Refund:1, Gift:10, 'Loan received':3, Transfer:5, Adjustment:5, Investing:4, Other:5};
 function catColor(c){ if (CAT_C[c]) return CAT_C[c]; let h = 0; for (const ch of String(c)) h = (h*31 + ch.charCodeAt(0)) >>> 0; return h % 10 + 1; }
-const ACCT_TYPES = {chequing:'Chequing', savings:'Savings', credit:'Credit card', loc:'Line of credit', cash:'Cash', other:'Other'};
+const ACCT_TYPES = {chequing:'Chequing', savings:'Savings', invest:'Investment account', credit:'Credit card', loc:'Line of credit', cash:'Cash', other:'Other'};
 const isDebtType = t => t === 'credit' || t === 'loc';
 const isDebt = a => !!a && isDebtType(a.atype);
 const INV_T = {
@@ -428,15 +428,17 @@ function invType(h){ return h.t && INV_T[h.t] ? h.t : (LEGACY_T[h.itype] || 'oth
 function invMethod(h){ return h.t ? INV_T[invType(h)].m : 'value'; }
 function holding(h){
   const t = invType(h), m = invMethod(h), T = INV_T[t];
-  const base = {t, m, T, units:0, avg:0, cost:0, value:0, gain:0, realized:0, price:num(h.price)};
+  const ccy = h.ccy === 'USD' ? 'USD' : 'CAD', fxr = ccy === 'USD' ? (num(h.fx) || 1) : 1;
+  const base = {t, m, T, ccy, units:0, avg:0, cost:0, value:0, gain:0, realized:0, fxFees:0, price:num(h.price)};
   if (m === 'units'){
-    let units = 0, cost = 0, realized = 0;
+    let units = 0, cost = 0, realized = 0, fxFees = 0;
     const lots = [...(h.lots||[])].map((l, i) => ({...l, i})).sort((a, b) => a.date.localeCompare(b.date));
-    for (const l of lots){ const u = num(l.units), p = num(l.price), fee = num(l.fee);
-      if (l.side === 'sell'){ const avg = units ? cost/units : 0; const uu = Math.min(u, units); cost -= avg*uu; units -= uu; realized += uu*p - fee - avg*uu; }
-      else { units += u; cost += u*p + fee; } }
-    const value = units*num(h.price);
-    return {...base, units, cost, avg:units ? cost/units : 0, value, gain:value - cost, realized, lots};
+    const hasCad = l => l.cad !== undefined && l.cad !== null && l.cad !== '';
+    for (const l of lots){ const u = num(l.units), p = num(l.price), fee = num(l.fee); fxFees += num(l.fxFee);
+      if (l.side === 'sell'){ const avg = units ? cost/units : 0; const uu = Math.min(u, units); const gross = hasCad(l) && u ? num(l.cad)*uu/u : uu*p - fee; cost -= avg*uu; units -= uu; realized += gross - avg*uu; }
+      else { units += u; cost += hasCad(l) ? num(l.cad) : u*p + fee; } }
+    const value = units*num(h.price)*fxr;
+    return {...base, units, cost, avg:units ? cost/units : 0, value, gain:value - cost, realized, lots, fxFees};
   }
   if (m === 'fixed'){
     const P = num(h.principal), r = num(h.rate)/100, comp = num(h.comp);
@@ -1000,6 +1002,7 @@ const pgInvesting = {
     const invs = INV(); const ty = view.invType; const shown = ty === 'all' ? invs : invs.filter(i => i.H.t === ty);
     const val = sum(shown, i => i.H.value), cost = sum(shown, i => i.H.cost), gain = val - cost;
     const real = sum(INV_ALL().filter(i => ty === 'all' || i.H.t === ty), i => i.H.realized);
+    const fxTot = sum(INV_ALL().filter(i => ty === 'all' || i.H.t === ty), i => i.H.fxFees);
     const types = [...new Set(invs.map(i => i.H.t))];
     const byT = types.map(t => [t, sum(invs.filter(i => i.H.t === t), i => i.H.value)]).sort((a, b) => b[1] - a[1]);
     const byW = Object.entries(shown.reduce((o, i) => { const k = i.wrap || 'Not set'; o[k] = (o[k]||0) + i.H.value; return o; }, {})).sort((a, b) => b[1] - a[1]);
@@ -1016,7 +1019,7 @@ const pgInvesting = {
       <div class="stack">
         <section class="card"><div class="hero-top"><span class="lbl">${ty === 'all' ? 'Total value' : esc(INV_T[ty].label)}</span>${gain ? `<span class="pill ${gain >= 0 ? 'good' : 'bad'}">${gain >= 0 ? '▲' : '▼'} ${cost ? Math.abs(gain/cost*100).toFixed(1) : '0.0'}%</span>` : ''}</div>
           <div class="xl">${money(val)}</div>
-          <div class="hero-sub"><span>Put in <b>${fmt(cost, 0)}</b></span><span>Gain <b class="${gain >= 0 ? 'pos' : 'neg'}">${fmtS(gain, 0)}</b></span>${real ? `<span>Realized from sales <b class="${real >= 0 ? 'pos' : 'neg'}">${fmtS(real, 0)}</b></span>` : ''}</div>
+          <div class="hero-sub"><span>Put in <b>${fmt(cost, 0)}</b></span><span>Gain <b class="${gain >= 0 ? 'pos' : 'neg'}">${fmtS(gain, 0)}</b></span>${fxTot ? `<span>FX fees paid <b>${fmt(fxTot, 0)}</b></span>` : ''}${real ? `<span>Realized from sales <b class="${real >= 0 ? 'pos' : 'neg'}">${fmtS(real, 0)}</b></span>` : ''}</div>
           <div class="chips scroll" style="margin-top:18px"><button class="chip" data-act="inv-type" data-id="all" aria-pressed="${ty === 'all'}">All</button>${types.map(t => `<button class="chip" data-act="inv-type" data-id="${t}" aria-pressed="${ty === t}">${esc(INV_T[t].label)}</button>`).join('')}</div>
           ${stale ? `<p class="sm muted" style="margin:14px 0 0">${stale} holding${stale === 1 ? '' : 's'} not updated in over a month. Tap <b>Update</b> to enter today’s price.</p>` : ''}
         </section>
@@ -1386,6 +1389,9 @@ function invForm(i = {}){
       ${isNew ? `<div class="three"><div class="field"><label for="uUnits" data-unitlbl>How many</label><input id="uUnits" name="units" type="number" step="any" min="0" inputmode="decimal" placeholder="e.g. 10"></div>
         <div class="field"><label for="uPrice">Avg price paid (each)</label><input id="uPrice" name="buyPrice" type="number" step="any" min="0" inputmode="decimal"></div>
         <div class="field"><label for="uDate">Bought on</label><input id="uDate" name="buyDate" type="date" value="${today()}"></div></div>` : ''}
+      <div class="${isNew ? 'three' : 'two'}"><div class="field"><label for="uCcy">Price is in</label><select id="uCcy" name="ccy"><option value="CAD" ${i.ccy !== 'USD' ? 'selected' : ''}>Canadian dollars (CAD)</option><option value="USD" ${i.ccy === 'USD' ? 'selected' : ''}>US dollars (USD)</option></select></div>
+        <div class="field"><label for="uFx">USD to CAD rate today</label><input id="uFx" name="fx" type="number" step="0.0001" min="0" inputmode="decimal" value="${i.fx ?? ''}" placeholder="e.g. 1.37"><span class="hint">US dollar holdings only.</span></div>
+        ${isNew ? `<div class="field"><label for="uCad">Total paid in CAD, fees included</label><input id="uCad" name="cadPaid" type="number" step="0.01" min="0" inputmode="decimal"><span class="hint">US dollar holdings only.</span></div>` : ''}</div>
       <div class="two"><div class="field"><label for="uNow">Price today (each)</label><input id="uNow" name="price" type="number" step="any" min="0" inputmode="decimal" value="${i.price ?? ''}"><span class="hint">Leave blank to use the price you paid.</span></div>
       ${isNew ? `<div class="field"><label for="uFrom">Paid from</label><select id="uFrom" name="from">${acctOptions('', 'Already owned (don’t touch accounts)')}</select></div>` : ''}</div>
     </div>
@@ -1411,9 +1417,12 @@ function invForm(i = {}){
       delete o.itype; delete o.invested; delete o.updated; delete o.date;
       let linkTx = null;
       if (m === 'units'){
+        o.ccy = fd.get('ccy') === 'USD' ? 'USD' : 'CAD';
+        if (o.ccy === 'USD'){ o.fx = num(fd.get('fx')) || num(i.fx) || 1; o.fxDate = today(); } else { delete o.fx; delete o.fxDate; }
         if (isNew){ const u = num(fd.get('units')), p = num(fd.get('buyPrice')); if (!u){ toast('Enter how many you own.'); return false; }
-          o.lots = [{date:fd.get('buyDate') || today(), side:'buy', units:u, price:p, fee:0}]; o.price = fd.get('price') !== '' ? num(fd.get('price')) : p; o.priceDate = today();
-          if (fd.get('from')) linkTx = {acct:fd.get('from'), amount:u*p, date:o.lots[0].date}; }
+          const cadPaid = o.ccy === 'USD' ? (num(fd.get('cadPaid')) || u*p*o.fx) : null;
+          o.lots = [{date:fd.get('buyDate') || today(), side:'buy', units:u, price:p, fee:0, ...(cadPaid !== null ? {cad:cadPaid} : {})}]; o.price = fd.get('price') !== '' ? num(fd.get('price')) : p; o.priceDate = today();
+          if (fd.get('from')) linkTx = {acct:fd.get('from'), amount:cadPaid !== null ? cadPaid : u*p, date:o.lots[0].date}; }
         else { const np = fd.get('price') !== '' ? num(fd.get('price')) : num(i.price); if (np !== num(i.price)) o.priceDate = today(); o.price = np; }
       } else if (m === 'fixed'){
         o.principal = num(fd.get('principal')); o.rate = num(fd.get('rate')); o.comp = num(fd.get('comp')); o.start = fd.get('start'); o.maturity = fd.get('maturity');
@@ -1447,9 +1456,9 @@ function invDetail(i){
   const pc = H.cost ? H.gain/H.cost*100 : 0;
   let body = '', actions = '';
   if (H.m === 'units'){
-    body = `<div class="kv"><div><span>Holding</span><b>${+H.units.toFixed(6)} ${esc(T.unit)}</b></div><div><span>Avg cost</span><b>${fmt(H.avg)}</b></div><div><span>Price</span><b>${fmt(num(i.price))}</b></div><div><span>Cost basis</span><b>${fmt(H.cost)}</b></div>${H.realized ? `<div><span>Realized</span><b class="${H.realized >= 0 ? 'pos' : 'neg'}">${fmtS(H.realized)}</b></div>` : ''}</div>
+    body = `<div class="kv"><div><span>Holding</span><b>${+H.units.toFixed(6)} ${esc(T.unit)}</b></div><div><span>Avg cost</span><b>${fmt(H.avg)}</b></div><div><span>Price</span><b>${i.ccy === 'USD' ? 'US' : ''}${fmt(num(i.price))}</b></div><div><span>Cost basis</span><b>${fmt(H.cost)}</b></div>${H.ccy === 'USD' ? '<div><span>Currency</span><b>US dollars, paid in CAD</b></div>' : ''}${H.fxFees ? `<div><span>FX fees paid</span><b>${fmt(H.fxFees)}</b></div>` : ''}${H.realized ? `<div><span>Realized</span><b class="${H.realized >= 0 ? 'pos' : 'neg'}">${fmtS(H.realized)}</b></div>` : ''}</div>
       <p class="hint" style="margin:0">Price last updated ${dateLabel(i.priceDate) || 'never'}.</p>
-      <div class="tscroll"><table><thead><tr><th>Date</th><th></th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th></th></tr></thead><tbody>${[...(i.lots||[])].map((l, k) => ({...l, k})).sort((a, b) => b.date.localeCompare(a.date)).map(l => `<tr><td>${dateLabel(l.date)}</td><td><span class="pill ${l.side === 'sell' ? 'warn' : 'good'}">${l.side === 'sell' ? 'Sell' : 'Buy'}</span></td><td class="r">${+num(l.units).toFixed(6)}</td><td class="r">${fmt(num(l.price))}</td><td class="r">${fmt(num(l.units)*num(l.price) + (l.side === 'sell' ? -1 : 1)*num(l.fee))}</td><td class="r"><button type="button" class="btn ghost sm" data-act="lot-del" data-id="${i.id}" data-idx="${l.k}">Remove</button></td></tr>`).join('')}</tbody></table></div>`;
+      <div class="tscroll"><table><thead><tr><th>Date</th><th></th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th></th></tr></thead><tbody>${[...(i.lots||[])].map((l, k) => ({...l, k})).sort((a, b) => b.date.localeCompare(a.date)).map(l => `<tr><td>${dateLabel(l.date)}</td><td><span class="pill ${l.side === 'sell' ? 'warn' : 'good'}">${l.side === 'sell' ? 'Sell' : 'Buy'}</span></td><td class="r">${+num(l.units).toFixed(6)}</td><td class="r">${fmt(num(l.price))}</td><td class="r">${l.cad !== undefined && l.cad !== null && l.cad !== '' ? fmt(num(l.cad)) + (l.fxFee ? ` <span class="sm muted">FX ${fmt(num(l.fxFee))}</span>` : '') : fmt(num(l.units)*num(l.price) + (l.side === 'sell' ? -1 : 1)*num(l.fee))}</td><td class="r"><button type="button" class="btn ghost sm" data-act="lot-del" data-id="${i.id}" data-idx="${l.k}">Remove</button></td></tr>`).join('')}</tbody></table></div>`;
     const soldOut = H.units <= 1e-9 && (i.lots || []).length > 0;
     if (soldOut) body = `<div class="callout">You have sold all of this. Archive it to hide it from your list. Its profit or loss from the sales stays in your totals.</div>` + body;
     actions = i.archived
@@ -1476,16 +1485,18 @@ function invPriceForm(i){
   const H = holding(i); const units = H.m === 'units';
   openDlg(`<h2 class="ttl">${units ? 'Update price' : 'Update value'}</h2><p class="muted" style="margin:0">${esc(i.name)} · now ${units ? fmt(num(i.price)) + ' each' : fmt(H.value)}</p>
     <div class="field"><label for="pNew">${units ? `Price per ${esc(H.T.unit.replace(/s$/, ''))} today` : 'Total worth today'}</label><input id="pNew" name="v" type="number" step="any" min="0" inputmode="decimal" required style="font-size:20px;font-weight:700"></div>
+    ${units && i.ccy === 'USD' ? `<div class="field"><label for="pFx">US dollar to Canadian dollar rate today</label><input id="pFx" name="fx" type="number" step="0.0001" min="0" inputmode="decimal" value="${num(i.fx) || ''}" required></div>` : ''}
     <p class="sm" id="pPrev" style="margin:0" aria-live="polite"></p>${foot('Update')}`,
-    async fd => { const o = strip(i); const v = num(fd.get('v')); if (units){ o.price = v; o.priceDate = today(); } else { o.value = v; o.valueDate = today(); } const ok = await put(i.id, o); if (ok){ toast('Updated'); invDetail({...o, id:i.id}); return false; } return false; },
-    f => $('#pNew', f).addEventListener('input', e => { const v = num(e.target.value); const nv = units ? v*H.units : v; $('#pPrev', f).innerHTML = e.target.value === '' ? '' : `New value ${fmt(nv)} · gain <b class="${nv - H.cost >= 0 ? 'pos' : 'neg'}">${fmtS(nv - H.cost)}</b>`; }));
+    async fd => { const o = strip(i); const v = num(fd.get('v')); if (units){ o.price = v; o.priceDate = today(); if (i.ccy === 'USD'){ o.fx = num(fd.get('fx')) || num(i.fx) || 1; o.fxDate = today(); } } else { o.value = v; o.valueDate = today(); } const ok = await put(i.id, o); if (ok){ toast('Updated'); invDetail({...o, id:i.id}); return false; } return false; },
+    f => $('#pNew', f).addEventListener('input', e => { const v = num(e.target.value); const nv = units ? v*H.units*(i.ccy === 'USD' ? (num($('#pFx', f) && $('#pFx', f).value) || num(i.fx) || 1) : 1) : v; $('#pPrev', f).innerHTML = e.target.value === '' ? '' : `New value ${fmt(nv)} · gain <b class="${nv - H.cost >= 0 ? 'pos' : 'neg'}">${fmtS(nv - H.cost)}</b>`; }));
 }
 function invTradeForm(i, side){
-  const H = holding(i); const units = H.m === 'units'; const sell = side === 'sell';
+  const H = holding(i); const units = H.m === 'units'; const sell = side === 'sell'; const usd = i.ccy === 'USD';
   openDlg(`<h2 class="ttl">${units ? (sell ? 'Sell' : 'Buy more') : (sell ? 'Withdraw' : 'Add money')}</h2><p class="muted" style="margin:0">${esc(i.name)}${units ? ` · you hold ${+H.units.toFixed(6)} ${esc(H.T.unit)}` : ''}</p>
     ${units ? `<div class="three"><div class="field"><label for="tU">How many</label><input id="tU" name="units" type="number" step="any" min="0" ${sell ? `max="${H.units}"` : ''} inputmode="decimal" required></div>
-      <div class="field"><label for="tP">Price each</label><input id="tP" name="price" type="number" step="any" min="0" inputmode="decimal" required value="${num(i.price) || ''}"></div>
-      <div class="field"><label for="tF">Fees</label><input id="tF" name="fee" type="number" step="0.01" min="0" inputmode="decimal" value="0"></div></div>`
+      <div class="field"><label for="tP">Price each${usd ? ' (US$)' : ''}</label><input id="tP" name="price" type="number" step="any" min="0" inputmode="decimal" required value="${num(i.price) || ''}"></div>
+      <div class="field"><label for="tF">${usd ? 'Commission (CAD)' : 'Fees'}</label><input id="tF" name="fee" type="number" step="0.01" min="0" inputmode="decimal" value="0"></div></div>
+      ${usd ? `<div class="two"><div class="field"><label for="tCad">${sell ? 'CAD you received after all fees' : 'CAD you paid, all fees included'}</label><input id="tCad" name="cad" type="number" step="0.01" min="0" inputmode="decimal" required></div><div class="field"><label for="tFx">FX fee in CAD (already in the total)</label><input id="tFx" name="fxFee" type="number" step="0.01" min="0" inputmode="decimal" value="0"></div></div>` : ''}`
     : `<div class="field"><label for="tA">Amount</label><input id="tA" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" required style="font-size:20px;font-weight:700"></div>`}
     <div class="two"><div class="field"><label for="tD">Date</label><input id="tD" name="date" type="date" required value="${today()}"></div>
       <div class="field"><label for="tAc">${sell ? 'Money goes to' : 'Paid from'}</label><select id="tAc" name="acct">${acctOptions((ACCTS().find(a => !isDebt(a)) || {}).id, 'Don’t touch my accounts')}</select></div></div>
@@ -1493,17 +1504,19 @@ function invTradeForm(i, side){
     ${foot(sell ? (units ? 'Record sale' : 'Withdraw') : (units ? 'Record purchase' : 'Add'))}`,
     async fd => {
       const o = strip(i); const date = fd.get('date'); let amt;
-      if (units){ const u = num(fd.get('units')), p = num(fd.get('price')), fee = num(fd.get('fee'));
+      if (units){ const u = num(fd.get('units')), p = num(fd.get('price')), fee = num(fd.get('fee')), cadv = usd ? num(fd.get('cad')) : null;
+        if (usd && !cadv){ toast('Enter the CAD amount.'); return false; }
         if (!u){ toast('Enter how many.'); return false; } if (sell && u > H.units + 1e-9){ toast(`You only hold ${+H.units.toFixed(6)}.`); return false; }
-        o.lots = [...(i.lots||[]), {date, side, units:u, price:p, fee}]; if (!num(i.price) || date >= (i.priceDate || '')){ o.price = p; o.priceDate = date; } amt = sell ? u*p - fee : u*p + fee; }
+        o.lots = [...(i.lots||[]), {date, side, units:u, price:p, fee, ...(usd ? {cad:cadv, fxFee:num(fd.get('fxFee'))} : {})}]; if (!num(i.price) || date >= (i.priceDate || '')){ o.price = p; o.priceDate = date; } amt = usd ? cadv : sell ? u*p - fee : u*p + fee; }
       else { amt = num(fd.get('amount')); const c = H.contribs || []; o.contribs = [...c, {date, amount:sell ? -amt : amt}]; o.value = Math.max(0, num(i.value) + (sell ? -amt : amt)); o.valueDate = today(); delete o.invested; }
       const ok = await put(i.id, o); if (!ok) return false;
       if (fd.get('acct')) await put(newId('tx_'), {kind:'tx', type:sell ? 'divest' : 'invest', amount:Math.round(amt*100)/100, date, acct:fd.get('acct'), category:'Investing', desc:`${sell ? (units ? 'Sold' : 'Withdrew from') : (units ? 'Bought' : 'Added to')} ${i.name}`, inv:i.id, created:Date.now()});
       toast('Recorded'); invDetail({...o, id:i.id}); return false;
     },
     f => { const upd = () => { const p = $('#tPrev', f); if (!units){ return; } const u = num(f.units.value), pr = num(f.price.value), fee = num(f.fee.value); if (!u){ p.textContent = ''; return; }
+      if (usd){ const cv = num(f.elements.cad.value); p.innerHTML = cv ? (sell ? `You receive ${fmt(cv)} · profit <b class="${cv - H.avg*u >= 0 ? 'pos' : 'neg'}">${fmtS(cv - H.avg*u)}</b>` : `Total ${fmt(cv)} · ${fmt(cv/u)} each in CAD`) : ''; return; }
       p.innerHTML = sell ? `You receive ${fmt(u*pr - fee)} · profit on these <b class="${(pr - H.avg)*u - fee >= 0 ? 'pos' : 'neg'}">${fmtS((pr - H.avg)*u - fee)}</b>` : `Total ${fmt(u*pr + fee)}`; };
-      if (units) ['units','price','fee'].forEach(n => f.elements[n].addEventListener('input', upd)); });
+      if (units) ['units','price','fee','cad','fxFee'].forEach(n => f.elements[n] && f.elements[n].addEventListener('input', upd)); });
 }
 function invCloseForm(i){
   const H = holding(i);
